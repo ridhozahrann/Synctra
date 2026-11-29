@@ -39,15 +39,27 @@ object WindowSyncMatcher {
         // 1. Standard 1.0x correlation within +/- 60s
         var activeMaxLagMs = 60_000L
         var baseResults = correlateAll(preparedWindows, dialogueCues, maxLagMs = activeMaxLagMs)
+        var baseCluster400 = findBestCluster(baseResults, toleranceMs = 400L)
+        var baseQuality = scoreWindowSet(baseResults)
 
-        // Expand to +/- 120s if initial confidence is weak
+        // Expand to +/- 120s if initial confidence is weak OR multi-window checkpoints failed to agree
         val maxConf60 = baseResults.maxOfOrNull { it.confidence } ?: 0f
-        if (maxConf60 < 0.35f) {
+        val shouldExpand = maxConf60 < 0.35f ||
+            (windows.size >= 2 && baseCluster400.size < 2 && maxConf60 < 0.65f)
+        var expandedToWide = false
+        if (shouldExpand) {
+            expandedToWide = true
             onExpandingSearch()
             val wideResults = correlateAll(preparedWindows, dialogueCues, maxLagMs = 120_000L)
             val wideMaxConf = wideResults.maxOfOrNull { it.confidence } ?: 0f
-            if (wideMaxConf > maxConf60 + 0.05f) {
+            val wideCluster400 = findBestCluster(wideResults, toleranceMs = 400L)
+            val wideQuality = scoreWindowSet(wideResults)
+            val wideWins = wideMaxConf > maxConf60 + 0.05f ||
+                (wideCluster400.size >= 2 && wideQuality.combinedScore > baseQuality.combinedScore + 0.05)
+            if (wideWins) {
                 baseResults = wideResults
+                baseCluster400 = wideCluster400
+                baseQuality = wideQuality
                 activeMaxLagMs = 120_000L
             }
         }
@@ -56,31 +68,32 @@ object WindowSyncMatcher {
             return WindowMatchResult(windowResults = baseResults)
         }
 
-        val baseCluster400 = findBestCluster(baseResults, toleranceMs = 400L)
-        val baseQuality = scoreWindowSet(baseResults)
-
-        val hasStrongConflictingWindow = baseResults.any { wr ->
-            wr !in baseCluster400.windows && wr.confidence >= 0.55f
-        }
-        if (baseCluster400.size >= 2 && baseCluster400.avgConfidence >= 0.58f && !hasStrongConflictingWindow) {
+        if (baseCluster400.size >= 2) {
             return WindowMatchResult(windowResults = baseResults)
         }
 
         // 2. Joint multi-window pooled correlation fallback when individual windows fail to agree
-        if (baseCluster400.size < 2) {
-            val jointResults = FftCrossCorrelator.correlateJointlyPrepared(
+        val jointResults = FftCrossCorrelator.correlateJointlyPrepared(
+            preparedWindows = preparedWindows,
+            dialogueCues = dialogueCues,
+            maxLagMs = activeMaxLagMs,
+        ) ?: if (expandedToWide && activeMaxLagMs < 120_000L) {
+            FftCrossCorrelator.correlateJointlyPrepared(
                 preparedWindows = preparedWindows,
                 dialogueCues = dialogueCues,
-                maxLagMs = activeMaxLagMs,
+                maxLagMs = 120_000L,
             )
-            if (jointResults != null) {
-                val jointQuality = scoreWindowSet(jointResults)
-                if (jointQuality.combinedScore > baseQuality.combinedScore + 0.05) {
-                    return WindowMatchResult(
-                        windowResults = jointResults,
-                        usedJointPooling = true,
-                    )
-                }
+        } else {
+            null
+        }
+
+        if (jointResults != null) {
+            val jointQuality = scoreWindowSet(jointResults)
+            if (jointQuality.combinedScore > baseQuality.combinedScore + 0.05) {
+                return WindowMatchResult(
+                    windowResults = jointResults,
+                    usedJointPooling = true,
+                )
             }
         }
 

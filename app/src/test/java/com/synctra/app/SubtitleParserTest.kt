@@ -255,4 +255,34 @@ class SubtitleParserTest {
         assertEquals(1, parsed.allCues.size)
         assertEquals("Dialog", parsed.allCues[0].cleanText)
     }
+
+    @Test
+    fun skipsVttStyleRegionBlocksAndSeparatesCueIdsWithoutBlankLines() {
+        val vtt = """
+            WEBVTT
+
+            STYLE
+            ::cue {
+              color: white;
+            }
+
+            REGION
+            id:top
+            width:50%
+
+            cue-1
+            00:01.000 --> 00:03.000
+            First line
+            cue-2
+            00:04.000 --> 00:06.000
+            Second line
+            STYLE
+            ::cue { color: yellow; }
+        """.trimIndent()
+
+        val parsed = SubtitleParser.parse(vtt.toByteArray(Charsets.UTF_8), "styled.vtt")
+        assertEquals(2, parsed.allCues.size)
+        assertEquals("First line", parsed.allCues[0].cleanText)
+        assertEquals("Second line", parsed.allCues[1].cleanText)
+    }
 }

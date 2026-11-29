@@ -422,7 +422,7 @@ object SubtitleParser {
 
         while (i < lines.size) {
             val line = lines[i].trim()
-            if (line.startsWith("NOTE", ignoreCase = true) && (line.length == 4 || line[4].isWhitespace())) {
+            if (isVttMetadataHeader(line)) {
                 i++
                 while (i < lines.size && lines[i].isNotBlank()) i++
                 continue
@@ -466,7 +466,12 @@ object SubtitleParser {
                 i++
                 while (i < lines.size && lines[i].isNotBlank()) {
                     val trimmedNext = lines[i].trim()
-                    if (srtTimestampRegex.containsMatchIn(trimmedNext) || vttShortTimestampRegex.containsMatchIn(trimmedNext)) {
+                    if (isVttTimestampLine(trimmedNext) || isVttMetadataHeader(trimmedNext)) {
+                        break
+                    }
+                    // Handle missing blank line where the next cue identifier sits directly above a timestamp
+                    if (i + 1 < lines.size && isVttTimestampLine(lines[i + 1].trim())) {
+                        i++
                         break
                     }
                     textLines.add(lines[i])
@@ -483,6 +488,17 @@ object SubtitleParser {
             }
         }
         return cues
+    }
+
+    private fun isVttTimestampLine(trimmedLine: String): Boolean =
+        srtTimestampRegex.containsMatchIn(trimmedLine) || vttShortTimestampRegex.containsMatchIn(trimmedLine)
+
+    private fun isVttMetadataHeader(trimmedLine: String): Boolean {
+        val prefixes = listOf("NOTE", "STYLE", "REGION")
+        return prefixes.any { prefix ->
+            trimmedLine.startsWith(prefix, ignoreCase = true) &&
+                (trimmedLine.length == prefix.length || trimmedLine[prefix.length].isWhitespace())
+        }
     }
 
     private val assDrawingLevelRegex = Regex("""(?i)\\p(\d+)""")

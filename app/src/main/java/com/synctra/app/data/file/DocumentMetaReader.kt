@@ -72,7 +72,8 @@ object DocumentMetaReader {
 
     @Throws(IOException::class)
     fun writeUtf8Text(context: Context, uri: Uri, content: String) {
-        val stream = context.contentResolver.openOutputStream(uri, "wt")
+        val stream = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+            ?: runCatching { context.contentResolver.openOutputStream(uri, "w") }.getOrNull()
             ?: context.contentResolver.openOutputStream(uri)
             ?: throw IOException("Cannot open destination file for writing.")
         stream.use { output ->

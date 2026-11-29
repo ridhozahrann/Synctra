@@ -1,9 +1,11 @@
 package com.synctra.app.data.media
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.DataReader
@@ -490,8 +492,10 @@ class AudioSampleExtractor(private val context: Context) {
         private val codec: MediaCodec
         private var outChannels = format.channelCount.coerceAtLeast(1)
         private var outSampleRate = format.sampleRate.coerceAtLeast(8000)
+        private var outPcmEncoding = AudioFormat.ENCODING_PCM_16BIT
         private val bufferInfo = MediaCodec.BufferInfo()
         private var pcmScratch = ShortArray(8192)
+        private var floatScratch = FloatArray(8192)
 
         init {
             val mime = format.sampleMimeType
@@ -501,9 +505,10 @@ class AudioSampleExtractor(private val context: Context) {
                 outSampleRate,
                 outChannels,
             )
-            if (format.maxInputSize > 0) {
-                mediaFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, format.maxInputSize)
-            }
+            mediaFormat.setInteger(
+                MediaFormat.KEY_MAX_INPUT_SIZE,
+                format.maxInputSize.coerceAtLeast(64 * 1024),
+            )
             format.initializationData.forEachIndexed { index, csd ->
                 mediaFormat.setByteBuffer("csd-$index", ByteBuffer.wrap(csd))
             }
@@ -563,10 +568,25 @@ class AudioSampleExtractor(private val context: Context) {
                         if (outBuf != null && bufferInfo.size >= 2) {
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val count = bufferInfo.size / 2
-                            if (pcmScratch.size < count) pcmScratch = ShortArray(count)
-                            outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcmScratch, 0, count)
-                            onPcm16(pcmScratch, count, outChannels, outSampleRate, bufferInfo.presentationTimeUs)
+                            val sliced = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
+                            if (outPcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                val count = bufferInfo.size / 4
+                                if (count > 0) {
+                                    if (floatScratch.size < count) floatScratch = FloatArray(count)
+                                    if (pcmScratch.size < count) pcmScratch = ShortArray(count)
+                                    sliced.asFloatBuffer().get(floatScratch, 0, count)
+                                    for (i in 0 until count) {
+                                        val clamped = floatScratch[i].coerceIn(-1f, 1f)
+                                        pcmScratch[i] = (clamped * 32767f).toInt().toShort()
+                                    }
+                                    onPcm16(pcmScratch, count, outChannels, outSampleRate, bufferInfo.presentationTimeUs)
+                                }
+                            } else {
+                                val count = bufferInfo.size / 2
+                                if (pcmScratch.size < count) pcmScratch = ShortArray(count)
+                                sliced.asShortBuffer().get(pcmScratch, 0, count)
+                                onPcm16(pcmScratch, count, outChannels, outSampleRate, bufferInfo.presentationTimeUs)
+                            }
                         }
                         codec.releaseOutputBuffer(outIdx, false)
                     }
@@ -577,6 +597,11 @@ class AudioSampleExtractor(private val context: Context) {
                         }
                         if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             outSampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                            fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                        ) {
+                            outPcmEncoding = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
                     else -> break
