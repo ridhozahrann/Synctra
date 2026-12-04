@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.4.4
+- Fixed `.srt` export inflating every subtitle cue shorter than 300 ms to 300 ms; padding is now applied only to cues that are actually clipped at `00:00:00`, so short cues keep their original duration.
+- Fixed silently dropped audio packets in `AudioSampleExtractor` when a container reports a tiny `maxInputSize`: `MediaCodec` now gets a 64 KiB minimum `KEY_MAX_INPUT_SIZE`, so whole audio access units fit into the input buffer.
+
 ## v1.4.3
 - Removed automatic FPS drift/stretch rescaling so `.srt` export strictly applies the verified constant offset while keeping interactive ad/credit/SDH removal review and informational drift warnings intact.
 - Updated `README.md`, bug report template (with Diagnostics paste field), GitHub Actions workflows (`checkout@v6` and `setup-gradle@v6`), and `.gitattributes`.
