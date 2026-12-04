@@ -61,6 +61,27 @@ class SrtExporterTest {
     }
 
     @Test
+    fun preservesOriginalDurationsOfShortCuesWhenNoClampingIsNeeded() {
+        val cues = listOf(
+            SubtitleCue(1, 10_000L, 10_120L, "Ya.", "Ya."),
+            SubtitleCue(2, 10_200L, 10_400L, "Tidak.", "Tidak."),
+            SubtitleCue(3, 20_000L, 23_000L, "Halo.", "Halo."),
+        )
+
+        val stats = SrtExporter.exportSrtWithStats(allCues = cues, offsetMs = 0L)
+        assertEquals(3, stats.writtenCount)
+        assertEquals(0, stats.droppedByShiftCount)
+
+        val reparsed = SubtitleParser.parse(stats.content.toByteArray(Charsets.UTF_8), "short.srt")
+        assertEquals(3, reparsed.allCues.size)
+        assertEquals(10_000L, reparsed.allCues[0].startMs)
+        assertEquals("Short cue must keep its 120 ms duration", 10_120L, reparsed.allCues[0].endMs)
+        assertEquals(10_200L, reparsed.allCues[1].startMs)
+        assertEquals("Short cue must keep its 200 ms duration", 10_400L, reparsed.allCues[1].endMs)
+        assertEquals(23_000L, reparsed.allCues[2].endMs)
+    }
+
+    @Test
     fun reportsAccurateCountsAndDropsNegativeShiftedStubCues() {
         val cues = listOf(
             SubtitleCue(1, 1_000L, 3_000L, "Excluded ad", "Excluded ad"),

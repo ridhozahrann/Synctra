@@ -17,7 +17,6 @@ data class SrtExportResult(
 
 object SrtExporter {
 
-    private const val MIN_CUE_DURATION_MS = 300L
     private const val MIN_CLAMPED_VISIBLE_DURATION_MS = 200L
 
     fun exportSrt(
@@ -57,8 +56,14 @@ object SrtExporter {
             }
 
             val clampedStart = newStart.coerceAtLeast(0L)
-            val minDuration = if (newStart < 0L) MIN_CLAMPED_VISIBLE_DURATION_MS else MIN_CUE_DURATION_MS
-            val clampedEnd = rawEnd.coerceAtLeast(clampedStart + minDuration)
+            // Only pad cues that were actually clipped at 00:00:00. Cues that need no clamping must
+            // keep their original duration so a constant-offset export never lengthens short lines
+            // (which would drift them out of sync and make them overlap the next cue).
+            val clampedEnd = if (newStart < 0L) {
+                rawEnd.coerceAtLeast(clampedStart + MIN_CLAMPED_VISIBLE_DURATION_MS)
+            } else {
+                rawEnd
+            }
 
             sb.append(outIndex++)
                 .append("\r\n")
