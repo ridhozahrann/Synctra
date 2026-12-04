@@ -501,9 +501,13 @@ class AudioSampleExtractor(private val context: Context) {
                 outSampleRate,
                 outChannels,
             )
-            if (format.maxInputSize > 0) {
-                mediaFormat.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, format.maxInputSize)
-            }
+            // Container extractors often report a tiny (or zero) maxInputSize for audio tracks, which
+            // makes MediaCodec allocate input buffers smaller than real access units; those packets
+            // then can never be queued whole. Request a sane floor so full packets fit.
+            mediaFormat.setInteger(
+                MediaFormat.KEY_MAX_INPUT_SIZE,
+                format.maxInputSize.coerceAtLeast(MIN_INPUT_BUFFER_BYTES),
+            )
             format.initializationData.forEachIndexed { index, csd ->
                 mediaFormat.setByteBuffer("csd-$index", ByteBuffer.wrap(csd))
             }
@@ -540,6 +544,10 @@ class AudioSampleExtractor(private val context: Context) {
                         inBuf.put(data, 0, size)
                         codec.queueInputBuffer(inIdx, 0, size, ptsUs, 0)
                     } else {
+                        // A single access unit cannot be split across buffers, so an oversized or
+                        // missing input buffer means this packet is dropped. The dequeued index is
+                        // still returned to the codec (zero-length, no flags) as a valid no-op: not
+                        // returning it would leak input buffers until decoding stalls completely.
                         codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
                     }
                     queued = true
@@ -695,6 +703,9 @@ class AudioSampleExtractor(private val context: Context) {
     }
 
     companion object {
+        /** Floor for MediaCodec input buffers, large enough for typical audio access units. */
+        private const val MIN_INPUT_BUFFER_BYTES = 64 * 1024
+
         internal fun decodeRawPcmTo16Bit(
             data: ByteArray,
             size: Int,
