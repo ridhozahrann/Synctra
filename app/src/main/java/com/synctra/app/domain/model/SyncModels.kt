@@ -225,6 +225,19 @@ data class AudioDecodeStats(
 ) {
     val totalPackets: Int get() = packetsFed + packetsDropped
     val hasDrops: Boolean get() = packetsDropped > 0
+
+    /**
+     * A busy codec can miss a packet or two around a seek without changing the result, so only a
+     * sustained loss (at least 3 packets and 2% of the run) is reported as a problem.
+     */
+    val hasSignificantDrops: Boolean
+        get() = packetsDropped >= 3 && packetsDropped * 50L >= totalPackets
+
+    /** Counters are per decoder instance, so batches of one run are summed, not compared. */
+    operator fun plus(other: AudioDecodeStats): AudioDecodeStats = AudioDecodeStats(
+        packetsFed = packetsFed + other.packetsFed,
+        packetsDropped = packetsDropped + other.packetsDropped,
+    )
 }
 
 data class SyncResult(

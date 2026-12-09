@@ -30,7 +30,7 @@ object SyncDiagnosticsFormatter {
         sb.appendLine("Audio: $track | ${result.audioCodecUsed} | $decoder")
         val stats = result.decodeStats
         sb.append("Decode: ${stats.packetsFed} fed | ${stats.packetsDropped} dropped")
-        if (stats.hasDrops) sb.append(" | WARNING: audio packets were lost")
+        if (stats.hasSignificantDrops) sb.append(" | WARNING: audio packets were lost")
         sb.appendLine()
         sb.appendLine(
             String.format(

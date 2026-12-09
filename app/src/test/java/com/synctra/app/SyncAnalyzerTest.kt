@@ -177,6 +177,28 @@ class SyncAnalyzerTest {
     }
 
     @Test
+    fun decodeStatsOfSeparateBatchesAreSummedNotCompared() {
+        val firstBatch = AudioDecodeStats(packetsFed = 1_500, packetsDropped = 2)
+        val secondBatch = AudioDecodeStats(packetsFed = 320, packetsDropped = 5)
+
+        val total = firstBatch + secondBatch
+
+        assertEquals(1_820, total.packetsFed)
+        assertEquals(7, total.packetsDropped)
+        assertTrue(total.hasDrops)
+    }
+
+    @Test
+    fun isolatedDecodeDropsDoNotRaiseAWarning() {
+        val isolated = AudioDecodeStats(packetsFed = 2_400, packetsDropped = 2)
+        val sustained = AudioDecodeStats(packetsFed = 2_400, packetsDropped = 60)
+
+        assertTrue(isolated.hasDrops)
+        assertFalse(isolated.hasSignificantDrops)
+        assertTrue(sustained.hasSignificantDrops)
+    }
+
+    @Test
     fun diagnosticsFormatterReportsDroppedAudioPackets() {
         val windows = listOf(
             WindowSyncResult(SampleWindow(0, "Awal", 1_000_000L, 90_000L), offsetMs = 900L, confidence = 0.8f, peakProminence = 4.0f, speechRatio = 0.4f),
@@ -188,7 +210,7 @@ class SyncAnalyzerTest {
             audioCodecUsed = "AAC",
             usedFfmpegDecoder = false,
             analysisDurationMs = 1_500L,
-            decodeStats = AudioDecodeStats(packetsFed = 1_840, packetsDropped = 12),
+            decodeStats = AudioDecodeStats(packetsFed = 1_840, packetsDropped = 60),
         )
 
         val cleanText = SyncDiagnosticsFormatter.format(clean, "Movie.mp4", "Movie.srt", "UTF-8")
@@ -196,7 +218,7 @@ class SyncAnalyzerTest {
 
         assertTrue(cleanText.contains("Decode: 0 fed | 0 dropped"))
         assertFalse(cleanText.contains("WARNING"))
-        assertTrue(lossyText.contains("Decode: 1840 fed | 12 dropped"))
+        assertTrue(lossyText.contains("Decode: 1840 fed | 60 dropped"))
         assertTrue(lossyText.contains("WARNING: audio packets were lost"))
         assertTrue(lossy.decodeStats.hasDrops)
     }

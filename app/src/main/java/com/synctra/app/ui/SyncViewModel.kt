@@ -11,6 +11,7 @@ import com.synctra.app.data.history.SyncHistoryStore
 import com.synctra.app.data.media.AudioPreviewPlayer
 import com.synctra.app.data.media.AudioPreviewState
 import com.synctra.app.data.media.AudioSampleExtractor
+import com.synctra.app.data.media.ExtractedWindowAudio
 import com.synctra.app.domain.model.AudioDecodeStats
 import com.synctra.app.domain.model.AudioTrackOption
 import com.synctra.app.domain.model.CleanedSubtitleSet
@@ -449,6 +450,8 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
 
+                    val mainBatchDecodeStats = extractedWindows.batchDecodeStats()
+                    var extraBatchDecodeStats = AudioDecodeStats()
                     var audioInputs = extractedWindows.map { WindowAudioInput(it.window, it.speechEnvelope) }
                     var matchResult = WindowSyncMatcher.matchBest(
                         windows = audioInputs,
@@ -506,6 +509,8 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                             if (extraExtracted.isNotEmpty()) {
+                                // The extra windows run on a fresh decoder, so their counters add to the run total.
+                                extraBatchDecodeStats += extraExtracted.batchDecodeStats()
                                 val combinedSorted = (extractedWindows + extraExtracted)
                                     .sortedBy { it.window.startMs }
                                     .mapIndexed { newIdx, item ->
@@ -522,10 +527,7 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val usedFfmpeg = extractedWindows.any { it.usedFfmpegDecoder }
-                    // Counters are cumulative per decoder instance, so the largest total is the run total.
-                    val decodeStats = extractedWindows
-                        .maxByOrNull { it.decodeStats.totalPackets }
-                        ?.decodeStats ?: AudioDecodeStats()
+                    val decodeStats = mainBatchDecodeStats + extraBatchDecodeStats
                     val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
 
                     val aggregated = SyncAnalyzer.aggregate(
@@ -728,6 +730,10 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
             verification = state.exportVerification,
         )
     }
+
+    /** Counters grow inside one decoder, so the highest total of a batch is that batch's total. */
+    private fun List<ExtractedWindowAudio>.batchDecodeStats(): AudioDecodeStats =
+        maxByOrNull { it.decodeStats.totalPackets }?.decodeStats ?: AudioDecodeStats()
 
     private fun verifyExportedSrtBytes(
         srtBytes: ByteArray,

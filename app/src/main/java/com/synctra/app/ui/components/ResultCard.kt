@@ -365,7 +365,7 @@ fun ResultCard(
                 add(if (result.usedFfmpegDecoder) "FFmpeg" else "MediaCodec")
                 add("${String.format(Locale.US, "%.1f", result.analysisDurationMs / 1000.0)}s")
                 if (result.filteredJunkCues > 0) add(strings.filteredMeta(result.filteredJunkCues))
-                if (result.decodeStats.hasDrops) add(strings.decodeDroppedBadge(result.decodeStats.packetsDropped))
+                if (result.decodeStats.hasSignificantDrops) add(strings.decodeDroppedBadge(result.decodeStats.packetsDropped))
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
