@@ -8,6 +8,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -255,7 +256,7 @@ object FftCrossCorrelator {
             0.0
         }
 
-        val refinedOffsetMs = ((bestFineLagFrames + delta) * FRAME_MS).toLong()
+        val refinedOffsetMs = ((bestFineLagFrames + delta) * FRAME_MS).roundToLong()
 
         // Compute peak prominence against background coarse scores outside +/- 3s of the peak
         val bestCoarseIndex = ((bestFineLagFrames / COARSE_DECIMATION) + coarseMaxLag)
@@ -453,7 +454,7 @@ object FftCrossCorrelator {
             } else {
                 0.0
             }
-            val refinedMs = ((bestLocalLag + delta) * FRAME_MS).toLong()
+            val refinedMs = ((bestLocalLag + delta) * FRAME_MS).roundToLong()
 
             // Local prominence against this window's own background
             val localCoarseIdx = ((bestLocalLag / COARSE_DECIMATION) + coarseMaxLag).coerceIn(0, coarseLen - 1)

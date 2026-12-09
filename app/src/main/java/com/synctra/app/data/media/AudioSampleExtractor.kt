@@ -1,9 +1,11 @@
 package com.synctra.app.data.media
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.DataReader
@@ -23,6 +25,7 @@ import androidx.media3.extractor.PositionHolder
 import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import com.synctra.app.domain.audio.SpeechActivityDetector
+import com.synctra.app.domain.model.AudioDecodeStats
 import com.synctra.app.domain.model.AudioTrackOption
 import com.synctra.app.domain.model.MediaTrackInfo
 import com.synctra.app.domain.model.SampleWindow
@@ -36,6 +39,8 @@ data class ExtractedWindowAudio(
     val window: SampleWindow,
     val speechEnvelope: FloatArray,
     val usedFfmpegDecoder: Boolean,
+    /** Cumulative decode counters since the decoder was created, not only this window. */
+    val decodeStats: AudioDecodeStats = AudioDecodeStats(),
 )
 
 /**
@@ -150,6 +155,7 @@ class AudioSampleExtractor(private val context: Context) {
                                 window = window.copy(startMs = actualStartMs, durationMs = actualDurationMs),
                                 speechEnvelope = envelope,
                                 usedFfmpegDecoder = decoder.isFfmpeg,
+                                decodeStats = decoder.decodeStats,
                             )
                         )
                     }
@@ -438,6 +444,11 @@ class AudioSampleExtractor(private val context: Context) {
 
     private interface AudioPacketDecoder : AutoCloseable {
         val isFfmpeg: Boolean
+
+        /** Cumulative counters for this decoder instance, so dropped packets stay observable. */
+        val decodeStats: AudioDecodeStats
+            get() = AudioDecodeStats()
+
         fun flush()
         fun decode(
             data: ByteArray,
@@ -451,13 +462,19 @@ class AudioSampleExtractor(private val context: Context) {
         private val bridge: SynctraFfmpegPcmBridge,
     ) : AudioPacketDecoder {
         override val isFfmpeg: Boolean = true
+        private var fedCount = 0
+        override val decodeStats: AudioDecodeStats
+            get() = AudioDecodeStats(packetsFed = fedCount)
         override fun flush() = bridge.flush()
         override fun decode(
             data: ByteArray,
             size: Int,
             ptsUs: Long,
             onPcm16: (ShortArray, Int, Int, Int, Long) -> Unit,
-        ) = bridge.decodePacket(data, size, ptsUs, onPcm16)
+        ) {
+            if (size > 0) fedCount++
+            bridge.decodePacket(data, size, ptsUs, onPcm16)
+        }
 
         override fun close() = bridge.close()
     }
@@ -468,6 +485,9 @@ class AudioSampleExtractor(private val context: Context) {
         private val pcmEncoding: Int,
     ) : AudioPacketDecoder {
         override val isFfmpeg: Boolean = false
+        private var fedCount = 0
+        override val decodeStats: AudioDecodeStats
+            get() = AudioDecodeStats(packetsFed = fedCount)
         private var pcmScratch = ShortArray(8192)
         override fun flush() = Unit
         override fun decode(
@@ -479,6 +499,7 @@ class AudioSampleExtractor(private val context: Context) {
             val (buf, count) = decodeRawPcmTo16Bit(data, size, pcmEncoding, pcmScratch)
             pcmScratch = buf
             if (count <= 0) return
+            fedCount++
             onPcm16(buf, count, channels, sampleRate, ptsUs)
         }
 
@@ -488,10 +509,16 @@ class AudioSampleExtractor(private val context: Context) {
     private class PlatformMediaCodecDecoder(format: Format) : AudioPacketDecoder {
         override val isFfmpeg: Boolean = false
         private val codec: MediaCodec
+        private var fedCount = 0
+        private var droppedCount = 0
+        override val decodeStats: AudioDecodeStats
+            get() = AudioDecodeStats(packetsFed = fedCount, packetsDropped = droppedCount)
         private var outChannels = format.channelCount.coerceAtLeast(1)
         private var outSampleRate = format.sampleRate.coerceAtLeast(8000)
+        private var outPcmEncoding = AudioFormat.ENCODING_PCM_16BIT
         private val bufferInfo = MediaCodec.BufferInfo()
         private var pcmScratch = ShortArray(8192)
+        private var floatScratch = FloatArray(8192)
 
         init {
             val mime = format.sampleMimeType
@@ -543,16 +570,23 @@ class AudioSampleExtractor(private val context: Context) {
                         inBuf.clear()
                         inBuf.put(data, 0, size)
                         codec.queueInputBuffer(inIdx, 0, size, ptsUs, 0)
+                        fedCount++
                     } else {
                         // A single access unit cannot be split across buffers, so an oversized or
                         // missing input buffer means this packet is dropped. The dequeued index is
                         // still returned to the codec (zero-length, no flags) as a valid no-op: not
                         // returning it would leak input buffers until decoding stalls completely.
                         codec.queueInputBuffer(inIdx, 0, 0, ptsUs, 0)
+                        droppedCount++
                     }
                     queued = true
                     break
                 }
+            }
+
+            if (!queued) {
+                // No input buffer became free for this packet, so its audio never reached the codec.
+                droppedCount++
             }
 
             if (queued) {
@@ -571,10 +605,25 @@ class AudioSampleExtractor(private val context: Context) {
                         if (outBuf != null && bufferInfo.size >= 2) {
                             outBuf.position(bufferInfo.offset)
                             outBuf.limit(bufferInfo.offset + bufferInfo.size)
-                            val count = bufferInfo.size / 2
-                            if (pcmScratch.size < count) pcmScratch = ShortArray(count)
-                            outBuf.slice().order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcmScratch, 0, count)
-                            onPcm16(pcmScratch, count, outChannels, outSampleRate, bufferInfo.presentationTimeUs)
+                            val sliced = outBuf.slice().order(ByteOrder.LITTLE_ENDIAN)
+                            if (outPcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                                val count = bufferInfo.size / 4
+                                if (count > 0) {
+                                    if (floatScratch.size < count) floatScratch = FloatArray(count)
+                                    if (pcmScratch.size < count) pcmScratch = ShortArray(count)
+                                    sliced.asFloatBuffer().get(floatScratch, 0, count)
+                                    for (i in 0 until count) {
+                                        val clamped = floatScratch[i].coerceIn(-1f, 1f)
+                                        pcmScratch[i] = (clamped * 32767f).toInt().toShort()
+                                    }
+                                    onPcm16(pcmScratch, count, outChannels, outSampleRate, bufferInfo.presentationTimeUs)
+                                }
+                            } else {
+                                val count = bufferInfo.size / 2
+                                if (pcmScratch.size < count) pcmScratch = ShortArray(count)
+                                sliced.asShortBuffer().get(pcmScratch, 0, count)
+                                onPcm16(pcmScratch, count, outChannels, outSampleRate, bufferInfo.presentationTimeUs)
+                            }
                         }
                         codec.releaseOutputBuffer(outIdx, false)
                     }
@@ -585,6 +634,11 @@ class AudioSampleExtractor(private val context: Context) {
                         }
                         if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             outSampleRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8000)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                            fmt.containsKey(MediaFormat.KEY_PCM_ENCODING)
+                        ) {
+                            outPcmEncoding = fmt.getInteger(MediaFormat.KEY_PCM_ENCODING)
                         }
                     }
                     else -> break

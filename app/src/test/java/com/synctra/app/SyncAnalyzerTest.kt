@@ -1,5 +1,6 @@
 package com.synctra.app
 
+import com.synctra.app.domain.model.AudioDecodeStats
 import com.synctra.app.domain.model.CleanedSubtitleSet
 import com.synctra.app.domain.model.DriftSeverity
 import com.synctra.app.domain.model.ExportVerificationResult
@@ -173,6 +174,31 @@ class SyncAnalyzerTest {
         assertTrue(text.contains("FFmpeg"))
         assertTrue(text.contains("+1200 ms"))
         assertTrue(text.contains("Export verify: residual=-20ms"))
+    }
+
+    @Test
+    fun diagnosticsFormatterReportsDroppedAudioPackets() {
+        val windows = listOf(
+            WindowSyncResult(SampleWindow(0, "Awal", 1_000_000L, 90_000L), offsetMs = 900L, confidence = 0.8f, peakProminence = 4.0f, speechRatio = 0.4f),
+        )
+        val clean = SyncAnalyzer.aggregate(windows, dummySubtitles, "AAC", false, 1_500L)
+        val lossy = SyncAnalyzer.aggregate(
+            windowResults = windows,
+            cleanedSubtitles = dummySubtitles,
+            audioCodecUsed = "AAC",
+            usedFfmpegDecoder = false,
+            analysisDurationMs = 1_500L,
+            decodeStats = AudioDecodeStats(packetsFed = 1_840, packetsDropped = 12),
+        )
+
+        val cleanText = SyncDiagnosticsFormatter.format(clean, "Movie.mp4", "Movie.srt", "UTF-8")
+        val lossyText = SyncDiagnosticsFormatter.format(lossy, "Movie.mp4", "Movie.srt", "UTF-8")
+
+        assertTrue(cleanText.contains("Decode: 0 fed | 0 dropped"))
+        assertFalse(cleanText.contains("WARNING"))
+        assertTrue(lossyText.contains("Decode: 1840 fed | 12 dropped"))
+        assertTrue(lossyText.contains("WARNING: audio packets were lost"))
+        assertTrue(lossy.decodeStats.hasDrops)
     }
 
     @Test

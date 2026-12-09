@@ -1,5 +1,6 @@
 package com.synctra.app.domain.sync
 
+import com.synctra.app.domain.model.AudioDecodeStats
 import com.synctra.app.domain.model.CleanedSubtitleSet
 import com.synctra.app.domain.model.ConfidenceLevel
 import com.synctra.app.domain.model.DriftAssessment
@@ -52,6 +53,7 @@ object SyncAnalyzer {
         analysisDurationMs: Long,
         audioTrackTitle: String = "",
         usedJointPooling: Boolean = false,
+        decodeStats: AudioDecodeStats = AudioDecodeStats(),
     ): SyncResult {
         require(windowResults.isNotEmpty()) { "Minimal satu jendela sampel dibutuhkan." }
 
@@ -101,6 +103,7 @@ object SyncAnalyzer {
             filteredJunkCues = cleanedSubtitles.totalFilteredCount,
             recommendedPreviewAudioMs = previewAudioMs,
             source = source,
+            decodeStats = decodeStats,
         )
     }
 

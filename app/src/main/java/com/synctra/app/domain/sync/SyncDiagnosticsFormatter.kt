@@ -28,6 +28,10 @@ object SyncDiagnosticsFormatter {
         val track = result.audioTrackTitle.ifBlank { "default" }
         val decoder = if (result.usedFfmpegDecoder) "FFmpeg" else "MediaCodec"
         sb.appendLine("Audio: $track | ${result.audioCodecUsed} | $decoder")
+        val stats = result.decodeStats
+        sb.append("Decode: ${stats.packetsFed} fed | ${stats.packetsDropped} dropped")
+        if (stats.hasDrops) sb.append(" | WARNING: audio packets were lost")
+        sb.appendLine()
         sb.appendLine(
             String.format(
                 Locale.US,

@@ -1,8 +1,16 @@
 # Changelog
 
 ## v1.4.4
+- Added audio decode health counters (`packetsFed` / `packetsDropped`) that survive into the Diagnostics report and the result footer, so a lost-audio run is no longer silent.
 - Fixed `.srt` export inflating every subtitle cue shorter than 300 ms to 300 ms; padding is now applied only to cues that are actually clipped at `00:00:00`, so short cues keep their original duration.
 - Fixed silently dropped audio packets in `AudioSampleExtractor` when a container reports a tiny `maxInputSize`: `MediaCodec` now gets a 64 KiB minimum `KEY_MAX_INPUT_SIZE`, so whole audio access units fit into the input buffer.
+- Hardened `DocumentMetaReader.writeUtf8Text` to catch SAF provider exceptions on `"wt"` mode and fall back cleanly to `"w"` and default write mode.
+- Fixed doubled top/bottom system bar padding in `SynctraScreen` by removing redundant `statusBarsPadding()` and `navigationBarsPadding()` inside `Scaffold` content.
+- Added write-only SAF URI fallback for post-export `.srt` verification and re-verification in `SyncViewModel`, cleared stale verification badges on manual nudge changes, and propagated `CancellationException` cleanly during video probing.
+- Added `ENCODING_PCM_FLOAT` output conversion and a 64 KB minimum `KEY_MAX_INPUT_SIZE` in `PlatformMediaCodecDecoder` to prevent garbled VAD envelopes or dropped packets on float-output / large-frame audio tracks.
+- Fixed WebVTT parsing in `SubtitleParser` to skip `STYLE` and `REGION` blocks and avoid absorbing cue identifiers into the previous cue when blank lines are missing.
+- Fixed `WindowSyncMatcher` ±120s lag expansion so movies with >60s offsets still expand when ±60s checkpoints lack cluster agreement (instead of stalling on a single weak noise peak), allowed joint pooled fallback to search ±120s, and switched sub-frame FFT peak rounding to symmetric `roundToLong()`.
+- Added audio focus (`AudioAttributes`) and becoming-noisy handling in `AudioPreviewPlayer`.
 
 ## v1.4.3
 - Removed automatic FPS drift/stretch rescaling so `.srt` export strictly applies the verified constant offset while keeping interactive ad/credit/SDH removal review and informational drift warnings intact.

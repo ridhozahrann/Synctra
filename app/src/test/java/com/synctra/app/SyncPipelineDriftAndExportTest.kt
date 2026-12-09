@@ -254,4 +254,61 @@ class SyncPipelineDriftAndExportTest {
         )
         assertEquals(DriftSeverity.NONE, result2.drift.severity)
     }
+
+    @Test
+    fun recoversNoisyLargeOffsetViaWideJointPooling() {
+        // Movie with +78s offset (outside +/-60s) and heavy per-window noise so individual 120s peaks are weak
+        val trueOffsetMs = 78_000L
+        val windows = listOf(
+            SampleWindow(0, "Awal", 1_200_000L, 90_000L),
+            SampleWindow(1, "Tengah", 3_000_000L, 90_000L),
+            SampleWindow(2, "Akhir", 4_800_000L, 90_000L),
+        )
+        val rng = java.util.Random(42L)
+        val subCues = mutableListOf<SubtitleCue>()
+        val frameMs = SpeechActivityDetector.FRAME_DURATION_MS
+        var cueIdx = 1
+
+        val windowInputs = windows.map { w ->
+            val count = (w.durationMs / frameMs).toInt()
+            val env = FloatArray(count) { if (rng.nextFloat() < 0.30f) 0.85f else 0.05f }
+            var t = w.startMs + 4_000L
+            while (t < w.endMs - 6_000L) {
+                val dur = 1_600L + (rng.nextInt(5) * 400L)
+                // Mix weak speech signal into noisy audio envelope
+                val i0 = ((t - w.startMs) / frameMs).toInt().coerceIn(0, count - 1)
+                val i1 = ((t + dur - w.startMs) / frameMs).toInt().coerceIn(i0, count - 1)
+                for (i in i0..i1) env[i] = maxOf(env[i], 0.95f)
+                subCues.add(
+                    SubtitleCue(
+                        index = cueIdx++,
+                        startMs = t - trueOffsetMs,
+                        endMs = t + dur - trueOffsetMs,
+                        rawText = "Line $cueIdx",
+                        cleanText = "Line $cueIdx",
+                    )
+                )
+                t += dur + 2_200L + (rng.nextInt(5) * 700L)
+            }
+            WindowAudioInput(w, env)
+        }
+
+        val match = WindowSyncMatcher.matchBest(windowInputs, subCues)
+        val cleaned = SubtitleCleaner.clean(
+            ParsedSubtitleFile(SubtitleFormat.SRT, subCues, "UTF-8"),
+            mediaDurationMs = 6_000_000L,
+        )
+        val agg = SyncAnalyzer.aggregate(
+            windowResults = match.windowResults,
+            cleanedSubtitles = cleaned,
+            audioCodecUsed = "AAC",
+            usedFfmpegDecoder = false,
+            analysisDurationMs = 500L,
+            usedJointPooling = match.usedJointPooling,
+        )
+        assertTrue(
+            "Expected recovered offset near ${trueOffsetMs}ms, got ${agg.offsetMs}ms",
+            abs(agg.offsetMs - trueOffsetMs) <= 200L,
+        )
+    }
 }

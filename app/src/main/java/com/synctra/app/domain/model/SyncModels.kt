@@ -213,6 +213,20 @@ data class ExportVerificationResult(
     val isVerifiedSynced: Boolean get() = kotlin.math.abs(residualOffsetMs) <= 200L && !hasDrift
 }
 
+/**
+ * Health counters for the audio decode pass of one analysis run.
+ *
+ * A dropped packet means an access unit never reached the decoder, so the speech envelope is
+ * missing audio. The offset can still look confident, so these counters must stay visible.
+ */
+data class AudioDecodeStats(
+    val packetsFed: Int = 0,
+    val packetsDropped: Int = 0,
+) {
+    val totalPackets: Int get() = packetsFed + packetsDropped
+    val hasDrops: Boolean get() = packetsDropped > 0
+}
+
 data class SyncResult(
     val offsetMs: Long,
     val confidence: Float,
@@ -227,6 +241,7 @@ data class SyncResult(
     val filteredJunkCues: Int,
     val recommendedPreviewAudioMs: Long,
     val source: SyncResultSource = SyncResultSource.STANDARD,
+    val decodeStats: AudioDecodeStats = AudioDecodeStats(),
 ) {
     val offsetSeconds: Double get() = offsetMs / 1000.0
     val isAlreadySynced: Boolean get() = kotlin.math.abs(offsetMs) <= 150L && drift.severity == DriftSeverity.NONE

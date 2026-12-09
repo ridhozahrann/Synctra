@@ -11,6 +11,7 @@ import com.synctra.app.data.history.SyncHistoryStore
 import com.synctra.app.data.media.AudioPreviewPlayer
 import com.synctra.app.data.media.AudioPreviewState
 import com.synctra.app.data.media.AudioSampleExtractor
+import com.synctra.app.domain.model.AudioDecodeStats
 import com.synctra.app.domain.model.AudioTrackOption
 import com.synctra.app.domain.model.CleanedSubtitleSet
 import com.synctra.app.domain.model.DriftSeverity
@@ -100,6 +101,7 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSubtitleBytes: ByteArray? = null
     private var lastExtractedWindows: List<WindowAudioInput> = emptyList()
     private var lastExportedSrtUri: Uri? = null
+    private var lastExportedSrtBytes: ByteArray? = null
 
     val uiState: StateFlow<SynctraUiState> = combine(
         internalState,
@@ -148,6 +150,7 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
         videoProbeJob?.cancel()
         lastExtractedWindows = emptyList()
         lastExportedSrtUri = null
+        lastExportedSrtBytes = null
 
         videoProbeJob = viewModelScope.launch {
             val info = withContext(Dispatchers.IO) {
@@ -168,9 +171,8 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            runCatching {
-                withContext(Dispatchers.IO) { audioExtractor.probeMedia(uri) }
-            }.onSuccess { meta ->
+            try {
+                val meta = withContext(Dispatchers.IO) { audioExtractor.probeMedia(uri) }
                 internalState.update { state ->
                     if (state.videoFile?.uri == uri) {
                         state.copy(
@@ -184,8 +186,9 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
                         state
                     }
                 }
-            }.onFailure { err ->
-                if (err is CancellationException) return@onFailure
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Exception) {
                 internalState.update { state ->
                     if (state.videoFile?.uri == uri) {
                         state.copy(
@@ -211,6 +214,7 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
         analysisJob = null
         lastExtractedWindows = emptyList()
         lastExportedSrtUri = null
+        lastExportedSrtBytes = null
         internalState.update {
             it.copy(
                 selectedAudioTrackIndex = audioIndex,
@@ -231,6 +235,7 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
         analysisJob = null
         subtitleLoadJob?.cancel()
         lastExportedSrtUri = null
+        lastExportedSrtBytes = null
 
         subtitleLoadJob = viewModelScope.launch {
             try {
@@ -287,6 +292,7 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
         analysisJob = null
         subtitleLoadJob?.cancel()
         lastExportedSrtUri = null
+        lastExportedSrtBytes = null
 
         subtitleLoadJob = viewModelScope.launch {
             try {
@@ -516,6 +522,10 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val usedFfmpeg = extractedWindows.any { it.usedFfmpegDecoder }
+                    // Counters are cumulative per decoder instance, so the largest total is the run total.
+                    val decodeStats = extractedWindows
+                        .maxByOrNull { it.decodeStats.totalPackets }
+                        ?.decodeStats ?: AudioDecodeStats()
                     val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
 
                     val aggregated = SyncAnalyzer.aggregate(
@@ -526,6 +536,7 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
                         usedFfmpegDecoder = usedFfmpeg,
                         analysisDurationMs = elapsedMs,
                         usedJointPooling = matchResult.usedJointPooling,
+                        decodeStats = decodeStats,
                     )
                     Triple(aggregated, selectedTrack.audioIndex, audioInputs)
                 }
@@ -534,6 +545,7 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
 
                 lastExtractedWindows = extractedInputs
                 lastExportedSrtUri = null
+                lastExportedSrtBytes = null
 
                 val bestWinIdx = result.windowResults
                     .withIndex()
@@ -626,30 +638,42 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             try {
-                val (keptCount, removedCount, verification) = withContext(Dispatchers.IO) {
+                val outcome = withContext(Dispatchers.IO) {
                     val exportResult = SrtExporter.exportSrtWithStats(
                         allCues = parsed.allCues,
                         offsetMs = state.effectiveOffsetMs,
                         excludedCueIndices = options.excludedCueIndices,
                     )
                     DocumentMetaReader.writeUtf8Text(appContext, destinationUri, exportResult.content)
+                    val writtenBytes = exportResult.content.toByteArray(Charsets.UTF_8)
                     val removed = exportResult.excludedCount + exportResult.droppedByShiftCount
+                    // Prefer reading back from destinationUri to confirm disk persistence,
+                    // but fall back to writtenBytes if the SAF provider granted write-only access.
+                    val bytesToVerify = runCatching {
+                        DocumentMetaReader.readAllBytes(appContext, destinationUri)
+                    }.getOrDefault(writtenBytes)
                     val verify = runCatching {
                         verifyExportedSrtBytes(
-                            srtBytes = DocumentMetaReader.readAllBytes(appContext, destinationUri),
+                            srtBytes = bytesToVerify,
                             cachedWindows = cachedWindows,
                             mediaDurationMs = mediaDurationMs,
                         )
                     }.getOrNull()
-                    Triple(exportResult.writtenCount, removed, verify)
+                    ExportOutcome(
+                        writtenCount = exportResult.writtenCount,
+                        removedCount = removed,
+                        writtenBytes = writtenBytes,
+                        verification = verify,
+                    )
                 }
                 if (internalState.value.result === targetResult) {
                     lastExportedSrtUri = destinationUri
+                    lastExportedSrtBytes = outcome.writtenBytes
                     internalState.update { cur ->
-                        if (cur.result === targetResult) cur.copy(exportVerification = verification) else cur
+                        if (cur.result === targetResult) cur.copy(exportVerification = outcome.verification) else cur
                     }
                 }
-                onSaved(keptCount, removedCount)
+                onSaved(outcome.writtenCount, outcome.removedCount)
             } catch (e: Exception) {
                 internalState.update {
                     it.copy(errorMessage = e.localizedMessage ?: "Failed to save .srt file.")
@@ -658,10 +682,19 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private data class ExportOutcome(
+        val writtenCount: Int,
+        val removedCount: Int,
+        val writtenBytes: ByteArray,
+        val verification: ExportVerificationResult?,
+    )
+
     fun reverifyLastExport() {
         val state = internalState.value
         val targetResult = state.result ?: return
-        val uri = lastExportedSrtUri ?: return
+        val uri = lastExportedSrtUri
+        val fallbackBytes = lastExportedSrtBytes
+        if (uri == null && fallbackBytes == null) return
         val cachedWindows = lastExtractedWindows
         if (cachedWindows.isEmpty()) return
         val mediaDurationMs = state.videoMeta?.durationMs ?: 0L
@@ -669,7 +702,9 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val verify = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bytes = DocumentMetaReader.readAllBytes(appContext, uri)
+                    val bytes = uri?.let {
+                        runCatching { DocumentMetaReader.readAllBytes(appContext, it) }.getOrNull()
+                    } ?: fallbackBytes ?: return@runCatching null
                     verifyExportedSrtBytes(bytes, cachedWindows, mediaDurationMs)
                 }.getOrNull()
             }
@@ -776,11 +811,21 @@ class SyncViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun nudgeOffset(deltaMs: Long) {
-        internalState.update { it.copy(manualNudgeMs = it.manualNudgeMs + deltaMs) }
+        internalState.update {
+            it.copy(
+                manualNudgeMs = it.manualNudgeMs + deltaMs,
+                exportVerification = null,
+            )
+        }
     }
 
     fun resetManualNudge() {
-        internalState.update { it.copy(manualNudgeMs = 0L) }
+        internalState.update {
+            it.copy(
+                manualNudgeMs = 0L,
+                exportVerification = null,
+            )
+        }
     }
 
     fun dismissError() {
