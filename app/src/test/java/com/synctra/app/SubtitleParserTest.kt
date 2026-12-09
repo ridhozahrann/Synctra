@@ -285,4 +285,21 @@ class SubtitleParserTest {
         assertEquals("First line", parsed.allCues[0].cleanText)
         assertEquals("Second line", parsed.allCues[1].cleanText)
     }
+
+    @Test
+    fun keepsVttDialogueLinesWhenCuesHaveNoBlankSeparatorsOrIds() {
+        val vtt = """
+            WEBVTT
+
+            00:01.000 --> 00:03.000
+            First line
+            00:04.000 --> 00:06.000
+            Second line
+        """.trimIndent()
+
+        val parsed = SubtitleParser.parse(vtt.toByteArray(Charsets.UTF_8), "tight.vtt")
+        assertEquals(2, parsed.allCues.size)
+        assertEquals("First line", parsed.allCues[0].cleanText)
+        assertEquals("Second line", parsed.allCues[1].cleanText)
+    }
 }

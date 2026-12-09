@@ -469,8 +469,12 @@ object SubtitleParser {
                     if (isVttTimestampLine(trimmedNext) || isVttMetadataHeader(trimmedNext)) {
                         break
                     }
-                    // Handle missing blank line where the next cue identifier sits directly above a timestamp
-                    if (i + 1 < lines.size && isVttTimestampLine(lines[i + 1].trim())) {
+                    // Handle missing blank line where the next cue identifier sits directly above a
+                    // timestamp. Identifier lines carry no whitespace, so dialogue lines are kept.
+                    if (i + 1 < lines.size &&
+                        isVttTimestampLine(lines[i + 1].trim()) &&
+                        trimmedNext.none { it.isWhitespace() }
+                    ) {
                         i++
                         break
                     }
