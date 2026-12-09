@@ -115,7 +115,7 @@ The analysis pipeline is plain Kotlin, so it is tested on the JVM without an emu
 
 Bug reports are most useful with the diagnostics text from the app: run an analysis, then tap **Diagnostics** on the result card and paste the output into the issue template. It contains codec, decoder, per-window offset, confidence, and decode packet counters, without file names being required.
 
-Keep changes small and covered by a unit test where the logic is pure Kotlin. Run the CI command above before opening a pull request.
+Keep changes small and covered by a unit test where the logic is pure Kotlin. Run the CI command above before opening a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md) for the commit message rules: no `Co-Authored-By` footer and no AI attribution.
 
 ## License
 
